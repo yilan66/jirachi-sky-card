@@ -189,7 +189,7 @@ function createRelief(stage, images) {
     varying float height;
     varying float light;
     uniform sampler2D colorMap;
-    uniform sampler2D rimMap;
+    uniform sampler2D paperMap;
     uniform highp int layer;
     uniform float glow;
     uniform float tilt;
@@ -234,30 +234,24 @@ function createRelief(stage, images) {
           if(texel.a<.01)discard;
           texel.rgb*=1.-.46*smoothstep(.98,.997,edge)*reveal;
         }
-        float rim = animated ? 0. : texture2D(rimMap,uv).a;
-        float sweep = max(0.,1.-abs(uv.x*.76+uv.y*.51-.49-direction*.4)*3.8);
-        texel.rgb *= 1.+(light-.73)*.18*tilt;
-        texel.rgb += texel.a*vec3(.98,.89,.61)*glow*rim*sqrt(tilt)*(.86+sweep*2.55);
-        texel.rgb += texel.a*vec3(.05,.064,.081)*sweep*sweep*tilt;
-        // Match the laminate on the body, holding back highlights on the
-        // white face, eyes, bloom and the transparent anti-aliased outline.
-        if(tilt>.009 && texel.a>.65){
-          float angle=.465+axis.z*.34;
-          float q=dot(px-vec2(450.,630.),vec2(cos(angle),sin(angle)))
-                  -816.*axis.x+604.*axis.z;
-          float order=floor(q/649.+.5);
-          float local=q-order*649.;
-          float u=local/184.;
-          float band=(1.-smoothstep(.04,1.,abs(u)))*(1.-.33*min(1.,abs(order)));
-          vec3 col=texel.rgb/max(.001,texel.a);
-          float sat=max(col.r,max(col.b,col.g))-min(col.r,min(col.b,col.g));
-          float protect=smoothstep(.07,.34,sat)*smoothstep(.27,.59,max(col.r,col.g))
-                       *smoothstep(.67,.99,texel.a);
-          vec3 spectrum=.53+.47*cos(6.2831853*(.31-.47*u+vec3(0.,-.33,-.67)));
-          float spec=1.-smoothstep(0.,.113,abs(u));
-          vec3 flash=.2*spectrum+.14*vec3(spec);
-          texel.rgb+=(vec3(texel.a)-min(texel.rgb,vec3(texel.a)))*
-                    flash*protect*band*smoothstep(.009,.298,tilt);
+        // Transfer the same paper tooth to the raised ink without changing
+        // alpha or colouring the transparent edges of the animated figure.
+        if(texel.a>.45){
+          vec4 grain=texture2D(paperMap,uv);
+          float ink=smoothstep(.45,.98,texel.a);
+          texel.rgb+=(grain.rgb*texel.a-texel.rgb*grain.a)*ink*(.51+.14*tilt);
+          vec2 lamp=vec2(448.+583.*axis.x-187.*axis.z,604.-781.*axis.z-212.*axis.x);
+          vec2 d=px-lamp;
+          float angle=.42+axis.z*.3;
+          float u=cos(angle)*d.x+sin(angle)*d.y;
+          float v=-sin(angle)*d.x+cos(angle)*d.y;
+          float radius=length(vec2(u,v/1.56))/435.;
+          float falloff=1.-smoothstep(.0,.96,radius);
+          float hue=191.+axis.x*96.-axis.z*80.+100.*radius;
+          vec3 pearl=.71+.24*cos(.01745329*(hue+vec3(0.,-120.,120.)));
+          float soft=smoothstep(.008,.58,tilt)*(.72+.28*tilt);
+          float diffuse=soft*ink*falloff*(.036+.14*grain.r);
+          texel.rgb+=max(vec3(0.),pearl*texel.a-texel.rgb)*diffuse;
         }
       }
       gl_FragColor = texel;
@@ -277,13 +271,13 @@ function createRelief(stage, images) {
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
   gl.useProgram(program);
   const uniforms = {};
-  for (const name of ['axisU','axisV','centre','spark','axis','viewport','camera','depth','printZ','printScale','fit','layer','colorMap','rimMap','animated','glow','tilt','direction']) {
+  for (const name of ['axisU','axisV','centre','spark','axis','viewport','camera','depth','printZ','printScale','fit','layer','colorMap','paperMap','animated','glow','tilt','direction']) {
     uniforms[name] = gl.getUniformLocation(program,name);
   }
   gl.uniform2f(uniforms.viewport,viewWidth,viewHeight);
   gl.uniform1f(uniforms.camera,camera);
   gl.uniform1i(uniforms.colorMap,0);
-  gl.uniform1i(uniforms.rimMap,1);
+  gl.uniform1i(uniforms.paperMap,1);
   gl.enable(gl.BLEND);
   gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
   gl.depthFunc(gl.LEQUAL);
@@ -318,7 +312,7 @@ function createRelief(stage, images) {
   const stars = texture(images.wish);
   const lettering = texture(images.atlas);
   gl.activeTexture(gl.TEXTURE1);
-  const rim = texture(images.outline);
+  const fibre = texture(images.tooth);
   gl.activeTexture(gl.TEXTURE0);
   stage.append(surface);
   return {
@@ -377,7 +371,7 @@ function createRelief(stage, images) {
       gl.disable(gl.DEPTH_TEST);
     },
     dispose() {
-      for (const t of [body,stars,lettering,rim,moving]) gl.deleteTexture(t);
+      for (const t of [body,stars,lettering,fibre,moving]) gl.deleteTexture(t);
       gl.deleteProgram(program);
 
       gl.deleteBuffer(vertexBuffer);
@@ -553,6 +547,79 @@ async function createCardRenderer(canvas, assets) {
   whole.roundRect(0,0,900,1260,40);
   const inside = new Path2D();
   inside.roundRect(34,34,832,1192,17);
+  // Construct one full-size paper surface in print coordinates. Its fibres
+  // stay registered to the card independently of video timing and parallax.
+  function makePaper(){
+    const w=900,h=1260,n=w*h;
+    const tooth=blank(),pearl=blank(),wash=blank();
+    const t=tooth.getContext('2d'),p=pearl.getContext('2d');
+    const grain=t.createImageData(w,h), flecks=p.createImageData(w,h);
+    const a=grain.data,b=flecks.data;
+    let seed=731961;
+    const rand=()=>{seed=(Math.imul(1664525,seed)+1013904223)>>>0;return seed/4294967296};
+    const pulp=new Float32Array(n);
+    for(let i=0;i<n;i++)pulp[i]=(rand()+rand()-1)*.43;
+    // Tiny bent fibres of different lengths pressed into the pulp.
+    for(let j=0;j<82500;j++){
+      const x=rand()*w,y=rand()*h,L=3+rand()*rand()*19;
+      const angle=rand()*Math.PI,dx=Math.cos(angle),dy=Math.sin(angle);
+      const bow=(rand()-.5)*1.6,height=(rand()-.34)*1.5;
+      for(let k=0;k<L;k++){
+        const r=k/L,weight=4*r*(1-r);
+        const u=x+k*dx-bow*weight*dy,v=y+k*dy+bow*weight*dx;
+        if(u<1||v<1||u>=w-1||v>=h-1)continue;
+        const x0=u|0,y0=v|0,ix=y0*w+x0,f=u-x0,g=v-y0;
+        const z=height*weight;
+        pulp[ix]+=z*(1-f)*(1-g);pulp[ix+1]+=z*f*(1-g);
+        pulp[ix+w]+=z*(1-f)*g;pulp[ix+w+1]+=z*f*g;
+      }
+    }
+    for(let i=w+1;i<n-w-1;i++){
+      const f=pulp[i];
+      const slope=.57*(pulp[i-1]-pulp[i+1])+.83*(pulp[i-w]-pulp[i+w]);
+      const m=f*.84+slope*.71;
+      const z=4*i,lit=m>0;
+      a[z]=lit?251:18;a[z+1]=lit?247:17;a[z+2]=lit?237:24;
+      a[z+3]=Math.min(51,Math.abs(m)*45);
+      b[z]=b[z+1]=b[z+2]=255;
+      b[z+3]=Math.max(8,Math.min(241,89+136*m+65*f));
+    }
+    t.putImageData(grain,0,0);p.putImageData(flecks,0,0);
+    return {tooth,pearl,wash,brush:wash.getContext('2d')};
+  }
+  const paper=makePaper();
+  images.tooth=paper.tooth;
+  function paperFinish(sy,sp,tilt){
+    ctx.save();
+    ctx.globalAlpha=.67+.17*tilt;
+    ctx.drawImage(paper.tooth,0,0);
+    if(tilt>.008){
+      const k=Math.min(1,(tilt-.008)*1.75);
+      const response=k*k*(3-2*k)*(.72+.28*tilt);
+      const x=448+583*sy-187*sp,y=604-781*sp-212*sy;
+      const c=paper.brush;
+      c.globalCompositeOperation='copy';
+      c.drawImage(paper.pearl,0,0);
+      // A single diffuse light across the irregular grain. Only the hue
+      // shifts with the viewing angle, with no hard specular line.
+      c.globalCompositeOperation='source-in';
+      c.save();
+      c.translate(x,y);c.rotate(.42+sp*.3);c.scale(1,1.56);
+      const light=c.createRadialGradient(0,0,0,0,0,435);
+      const hue=191+sy*96-sp*80;
+      light.addColorStop(0,'hsla('+hue+',82%,69%,.98)');
+      light.addColorStop(.29,'hsla('+(hue+28)+',77%,72%,.84)');
+      light.addColorStop(.59,'hsla('+(hue+86)+',82%,75%,.48)');
+      light.addColorStop(.81,'hsla('+(hue+175)+',80%,73%,.16)');
+      light.addColorStop(1,'hsla('+(hue+185)+',66%,82%,0)');
+      c.fillStyle=light;c.fillRect(-2000,-2000,4000,4000);
+      c.restore();
+      ctx.clip(inside);
+      ctx.globalAlpha=.185*response;
+      ctx.drawImage(paper.wash,0,0);
+    }
+    ctx.restore();
+  }
   let relief;
   try {
     relief = createRelief(stage, images);
@@ -880,88 +947,10 @@ async function createCardRenderer(canvas, assets) {
     [602,699,.78,45,3],[239,932,.85,32,2],[125,615,.93,53,0],
     [768,645,.99,39,1],[302,255,1.04,34,3]
   ];
-  // The grooves belong to the card surface. The directions of the two
-  // diffraction orders depend on tilt, never on the video frame or clock.
-  const prismPalette=['#ee80ff','#9671ff','#42adff','#57f9ee','#a3ff94','#fff494','#ffae63','#ff73a5','#cc91ff'];
-  const grains=[];
-  let foilSeed=912791;
-  const noise=()=>{foilSeed=(Math.imul(1664525,foilSeed)+1013904223)>>>0;return foilSeed/4294967296};
-  for(let j=0;j<2650;j++){
-    grains.push([36+noise()*828,36+noise()*1188,noise(),noise(),noise()]);
-  }
-  function diffraction(sy,sp,tilt){
-    if(tilt<.009)return;
-    const rise=Math.min(1,(tilt-.009)*3.45);
-    const light=rise*rise*(3-2*rise)*(.79+.21*tilt);
-    const a=.465+sp*.34,dx=Math.cos(a),dy=Math.sin(a);
-    const travel=816*sy-604*sp;
-    const period=649;
-    ctx.save();
-    ctx.clip(inside);
-    ctx.translate(450,630);
-    // A spectrum with a narrow white caustic and a dim second-order echo.
-    // Draw the spectrum under the typography so no text is overexposed.
-    const band=ctx.createLinearGradient(-dx*184,-dy*184,dx*184,dy*184);
-    for(const [t,c] of [[0,'#e758ff00'],[.12,'#f743ff50'],[.23,'#8851ff6c'],
-          [.34,'#26afff79'],[.43,'#34f5ff93'],[.477,'#bcffff85'],[.5,'#fffceeaf'],
-          [.532,'#bdffcf81'],[.602,'#a3ff7182'],[.69,'#ffea6b82'],[.79,'#ff7d486a'],
-          [.9,'#ff5eba55'],[1,'#c160ff00']])band.addColorStop(t,c);
-    const crest=ctx.createLinearGradient(-dx*13,-dy*13,dx*13,dy*13);
-    crest.addColorStop(0,'#70ecff00');crest.addColorStop(.49,'#ecffff68');
-    crest.addColorStop(.57,'#fffde86b');crest.addColorStop(1,'#ffb6b900');
-    for(let n=-2;n<=2;n++){
-      const q=travel+n*period;
-      if(Math.abs(q)>908)continue;
-      const order=n===0?1:Math.abs(n)===1?.76:.41;
-      ctx.save();
-      ctx.translate(dx*q,dy*q);
-      ctx.globalAlpha=light*order*.98;
-      ctx.fillStyle=band;ctx.fillRect(-1650,-1650,3300,3300);
-      ctx.globalAlpha=light*order*.63;
-      ctx.fillStyle=crest;ctx.fillRect(-1650,-1650,3300,3300);
-      ctx.restore();
-    }
-    // Fixed microfacets catch different wavelengths as the highlight passes.
-    // Their positions and intensities are deterministic at a given angle.
-    ctx.translate(-450,-630);
-    for(const [x,y,r,k,m] of grains){
-      const d=(x-450)*dx+(y-630)*dy-travel;
-      const n=Math.round(d/period),l=d-n*period;
-      const v=l+(m-.5)*133;
-      if(Math.abs(v)>147)continue;
-      const fall=1-Math.abs(v)/147;
-      const hot=fall*fall*(3-2*fall);
-      const strength=light*hot*(n?.69:1)*(.29+.69*k);
-      if(strength<.06)continue;
-      const size=.75+r*r*3.25;
-      const c=Math.max(0,Math.min(8,Math.round(4+v/33+(k-.5)*2.2)));
-      ctx.fillStyle=prismPalette[c];
-      ctx.globalAlpha=strength*.89;
-      ctx.fillRect(x-size*.5,y-size*.5,size,size);
-      if(k>.91&&hot>.49){
-        const ray=size*(1.35+2.7*hot);
-        ctx.fillStyle='#fffef5';
-        ctx.globalAlpha=strength;
-        ctx.beginPath();
-        ctx.moveTo(x,y-ray);ctx.lineTo(x+1.35,y-1.1);
-        ctx.lineTo(x+ray*.72,y);ctx.lineTo(x+1.3,y+1.2);
-        ctx.lineTo(x,y+ray);ctx.lineTo(x-1.15,y+1.3);
-        ctx.lineTo(x-ray*.72,y);ctx.lineTo(x-1.23,y-1.25);ctx.fill();
-      }
-    }
-    ctx.restore();
-    // The metallic bezel reflects a thinner, less saturated band.
-    ctx.save();
-    const lip=new Path2D(whole);lip.addPath(inside);
-    ctx.clip(lip,'evenodd');
-    ctx.translate(450+dx*travel,630+dy*travel);
-    ctx.globalAlpha=.62*light;ctx.fillStyle=band;ctx.fillRect(-1620,-1620,3240,3240);
-    ctx.restore();
-  }
   function reflections(sy,sp,tilt){
     if(tilt<.001||!distantSprites)return;
     const direction=sy/.574-sp*.94;
-    const strength=Math.min(1,tilt*3.6);
+    const strength=.58*Math.min(1,tilt*2.9);
     ctx.save();
     ctx.clip(inside);
     for(const [px,py,bias,r,tint] of facets){
@@ -969,7 +958,7 @@ async function createCardRenderer(canvas, assets) {
       const falloff=Math.max(0,1-Math.abs(offset)/.255);
       if(!falloff)continue;
       const f=falloff*falloff*(3-2*falloff);
-      const radius=r*(.66+.5*f),alpha=strength*(.13+.86*f)*Math.min(1,falloff*6);
+      const radius=r*(.51+.37*f),alpha=strength*(.13+.86*f)*Math.min(1,falloff*6);
       const x=px-sy*(14+tint*7), y=py+sp*23;
       ctx.save();
       ctx.translate(x,y);
@@ -995,8 +984,8 @@ async function createCardRenderer(canvas, assets) {
     strip.addColorStop(Math.max(0,c-.15),'#a6e6ff00');
     strip.addColorStop(Math.min(1,c),'#ffffff');
     strip.addColorStop(Math.min(1,c+.15),'#ffdbfa00');
-    ctx.globalAlpha=.88*strength;
-    ctx.lineWidth=4.5;
+    ctx.globalAlpha=.55*strength;
+    ctx.lineWidth=3.2;
     ctx.strokeStyle=strip;
     ctx.stroke(inside);
     ctx.restore();
@@ -1017,6 +1006,7 @@ async function createCardRenderer(canvas, assets) {
       ctx.drawImage(character,0,0);
       ctx.drawImage(wish,0,0);
       ctx.drawImage(frame,0,0);
+      paperFinish(0,0,0);
       ctx.drawImage(atlas,0,0,paperWidth,paperHeight);
       ctx.restore();
       return;
@@ -1062,17 +1052,9 @@ async function createCardRenderer(canvas, assets) {
     ctx.globalAlpha = Math.min(.46,tilt*distance*settings.hero*.52);
     if(!figure.ready)ctx.drawImage(shadow,-22*sy,17*tilt+22*sp);
     ctx.globalAlpha=1;
-    const shine=ctx.createLinearGradient(0,0,940,450);
-    const center=.61+sy*.67-sp*.27;
-    shine.addColorStop(Math.max(0,center-.25),'rgba(93,210,255,0)');
-    shine.addColorStop(Math.max(0,Math.min(1,center)),'rgba(231,244,255,.156)');
-    shine.addColorStop(Math.min(1,center+.25),'rgba(247,190,255,0)');
-    ctx.globalAlpha=tilt;
-    ctx.fillStyle=shine;
-    ctx.fillRect(0,0,900,1260);
     ctx.restore();
     ctx.drawImage(frame,0,0);
-    diffraction(sy,sp,tilt);
+    paperFinish(sy,sp,tilt);
     reflections(sy,sp,tilt);
     ctx.restore();
   }
@@ -1165,7 +1147,7 @@ async function createCardRenderer(canvas, assets) {
           plane.style.transform='matrix3d('+[...a,0,...b,0,0,0,1,0,...t,1].join(',')+')';
           if(!light&&!isFigure) plane.style.clipPath='polygon(4% 7%,7% 5%,11% 3.6%,15.5% 3.1%,20% 3.6%,25% 5%,31% 3%,100% 3%,100% 100%,4% 100%)';
         }
-        flatPlanes[2].style.opacity=Math.min(1,glow*tilt);
+        flatPlanes[2].style.opacity=Math.min(.03,glow*tilt*.1);
       }
     },
     dispose() {
