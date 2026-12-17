@@ -201,7 +201,6 @@ function createRelief(stage, images) {
     void main() {
       vec2 px = uv * vec2(900., 1260.);
       vec4 texel;
-      float contour=0.;
       if(animated && layer==0){
         // 1280 of the original 1920 rows contain the entire animated
         // character. Map the cropped image to the same 900x1260 print.
@@ -211,11 +210,6 @@ function createRelief(stage, images) {
         if(a<.012)discard;
         vec3 rgb=texture2D(colorMap,st).rgb;
         texel=vec4(min(rgb,vec3(a)),a);
-        if(tilt>.001){
-          vec2 dx=vec2(.004,0.),dy=vec2(0.,.00225);
-          contour=clamp(a-min(min(coverage(m+dx),coverage(m-dx)),
-                              min(coverage(m+dy),coverage(m-dy))),0.,1.);
-        }
       }else texel=texture2D(colorMap,uv);
       if (texel.a < .008) discard;
       vec2 corner = max(abs(px-vec2(450.,630.))-vec2(399.,579.),0.);
@@ -239,7 +233,7 @@ function createRelief(stage, images) {
           if(texel.a<.01)discard;
           texel.rgb*=1.-.46*smoothstep(.98,.997,edge)*reveal;
         }
-        float rim = animated ? contour : texture2D(rimMap,uv).a;
+        float rim = animated ? 0. : texture2D(rimMap,uv).a;
         float sweep = max(0.,1.-abs(uv.x*.76+uv.y*.51-.49-direction*.4)*3.8);
         texel.rgb *= 1.+(light-.73)*.18*tilt;
         texel.rgb += texel.a*vec3(.98,.89,.61)*glow*rim*sqrt(tilt)*(.86+sweep*2.55);
@@ -440,13 +434,13 @@ function makeFilm(canvas,kind){
       const embedded=document.getElementById('embedded-'+kind);
       const chunks=embedded?[decode(embedded.textContent)]:await Promise.all(
         (subject?[1,2,3,4]:[1,2,3,4,5]).map(async n=>{
-          const response=await fetch('./'+kind+'-'+n+'.txt',opts);
+          const response=await fetch('./'+(subject?'clean':kind)+'-'+n+'.txt',opts);
           if(!response.ok)throw Error('Video unavailable');
           return decode(await response.text());
         }));
       if(dead)return;
       const blob=new Blob(chunks,{type:'video/mp4'});
-      if(blob.size!==(subject?2274691:3410130))throw Error('Incomplete video');
+      if(blob.size!==(subject?2523784:3410130))throw Error('Incomplete video');
       url=URL.createObjectURL(blob);
       film.src=url;
       toggle.disabled=false;
