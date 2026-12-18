@@ -1148,7 +1148,7 @@ function makeFilm(canvas,kind){
   const controller=new AbortController();
   const opts={signal:controller.signal};
   let revision=0,callback=null;
-  if(subject && film.requestVideoFrameCallback){
+  if(film.requestVideoFrameCallback){
     const notify=()=>{
       if(dead)return;
       revision++;
@@ -1439,14 +1439,237 @@ async function createCardRenderer(canvas, assets) {
 
   updateSize();
 
-  // Reproject the reef independently. The water contact line stays near the paws.
-  function skyScene(cx,cyEye,cz,recess,tilt){
-    const deltaX=cx/cz*362*recess;
-    const deltaY=cyEye/cz*65*recess;
-    const k=1+Math.max(0,(Math.hypot(deltaX,14)-31)/450,(Math.abs(deltaY)-26)/630);
-    const x=450+deltaX,y=630+deltaY-36*(k-1);
-    if(film.ready)film.project(x,y,k);
-    else ctx.drawImage(trails,x-450*k,y-630*k,900*k,1260*k);
+  // The distant cloud bank and ocean floor share Jirachi's camera and
+  // 560-unit sky plane. The surf is a second surface meeting the swimmer.
+  function tideView(cx,cyEye,cz,recess,pose,sy,cy,sp,cp){
+    const tx=cx/cz,ty=cyEye/cz,ray=Math.hypot(tx/1160,ty/946);
+    function at(d){
+      const q=d*recess;
+      let depth=q/(1+q/camera);
+      depth/=Math.pow(1+(depth*ray)**4,.25);
+      const r=1/(1+depth*(1/cz-1/camera));
+      return [450+tx*depth*r,630+ty*depth*r,r];
+    }
+    const far=at(560),mid=at(290),near=at(72);
+    // Project the contact line on the character plane back through the
+    // viewing ray onto the card. No transformations of the actor pixels.
+    function contact(u){
+      const [x,y,z]=pose.place(u,665);
+      const X=cy*x+sy*sp*y-sy*cp*z,Y=cp*y+sp*z,Z=sy*x-cy*sp*y+cy*cp*z;
+      return [450+(cz*X-Z*cx)/(cz-Z),630+(cz*Y-Z*cyEye)/(cz-Z)];
+    }
+    const a=contact(320),b=contact(650);
+    const slope=(b[1]-a[1])/(b[0]-a[0]),base=a[1]+(450-a[0])*slope;
+    const line=x=>base+112*Math.tanh((x-450)*slope/112);
+    return {far,mid,near,line};
+  }
+  // Mesh rows from the same video frame join the sky, water and reef.
+  // Keep a clear band of water even when the horizon is foreshortened.
+  const rows=[-480,0,180,524,665,1080,1260,1740];
+  function tideColumn(view,x){
+    const {far:f,mid:m,line}=view;
+    const fy=y=>f[1]+(y-630)*f[2], my=y=>m[1]+(y-630)*m[2];
+    const surface=line(x);
+    // Smooth minimum. Vanishes outside the oblique-view transition.
+    const below=(v,lim)=>Math.min(v,lim)-Math.pow(Math.max(0,36-Math.abs(v-lim)),2)/144;
+    const horizon=below(my(524)+.50*(surface-line(450)),surface-56);
+    const sky=below(fy(180),horizon-156);
+    const bed=-below(-fy(1080),-surface-184);
+    const px=(x-f[0])/f[2]+450;
+    const surfX=(x-m[0])/m[2]+450;
+    const delta=surface-665;
+    const top=sky-180*f[2],bottom=bed+180*f[2];
+    return [[top-480*f[2],px],[top,px],[sky,px],[horizon,px],
+            [665+delta,surfX],[bed,px],[bottom,px],[bottom+480*f[2],px]];
+  }
+  function buildSeaMesh(view,n){
+    const data=new Float32Array((rows.length-1)*n*6*4);
+    let offset=0,left=tideColumn(view,0);
+    function point(x,c,j){
+      data[offset++]=x;data[offset++]=c[j][0];
+      data[offset++]=c[j][1];data[offset++]=rows[j];
+    }
+    for(let i=1;i<=n;i++){
+      const x0=(i-1)*900/n,x1=i*900/n,right=tideColumn(view,x1);
+      for(let j=1;j<rows.length;j++){
+        point(x0,left,j-1);point(x1,right,j-1);point(x0,left,j);
+        point(x0,left,j);point(x1,right,j-1);point(x1,right,j);
+      }
+      left=right;
+    }
+    return data;
+  }
+  function oceanProgram(panel,gl){
+    const vertex=`
+      attribute vec4 point;
+      varying highp vec2 uv;
+      void main(){
+        gl_Position=vec4(point.x/450.-1.,1.-point.y/630.,0.,1.);
+        uv=point.zw;
+      }`;
+    const fragment=`
+      precision highp float;
+      uniform sampler2D sea;
+      varying highp vec2 uv;
+      vec3 sampleAt(vec2 p){
+        return texture2D(sea,clamp(p,vec2(.55),vec2(899.45,1259.45))/vec2(900.,1260.)).rgb;
+      }
+      void main(){
+        vec2 p=uv;
+        float edge=max(-p.x,p.x-900.);
+        float rightWing=smoothstep(0.,68.,p.x-900.);
+        float side=smoothstep(0.,120.,edge);
+        // Continue the painted edge without duplicating the gull. Use the
+        // original white rim and cyan shadows on the upper cloud cap.
+        p.x=900.-abs(900.-abs(p.x));
+        if(uv.y<0.){
+          float d=-uv.y;
+          float x=p.x;
+          float q=clamp((x-397.)/97.,-1.,1.);
+          float rim=73.*sqrt(max(0.,1.-q*q))*(.96-.22*q);
+          rim+=3.2*sin(x*.145)+1.9*sin(x*.36)+1.5*cos(x*.86);
+          float cap=1.-smoothstep(rim-5.,rim+2.,d);
+          float band=smoothstep(229.,300.,x)*(1.-smoothstep(495.,560.,x));
+          float source=mix(x,310.+(x-310.)*.38,smoothstep(0.,88.,d)*.87);
+          vec3 cloud=sampleAt(vec2(source,d*.9));
+          vec3 night=sampleAt(vec2(615.+.24*x,6.+.15*d));
+          vec3 blue=mix(sampleAt(vec2(x,min(29.,.51*d))),night,
+                        max(band,smoothstep(0.,114.,d)));
+          blue*=1.-.19*smoothstep(60.,340.,d);
+          float a=mix(1.,cap*band,smoothstep(0.,9.,d));
+          gl_FragColor=vec4(mix(blue,cloud,a),1.);
+          return;
+        }
+        float water=smoothstep(524.,562.,p.y);
+        if(uv.y>1260.){
+          float d=uv.y-1260.;
+          p.y=1260.-d*.73;
+          p.x+=d*(.13+.12*sin(p.x*.019));
+          p.x=900.-abs(900.-abs(p.x));
+        }
+        if(edge>0.){
+          p.y+=side*water*(5.*sin(.038*p.y+.036*edge)+8.*sin(.024*edge))*
+               smoothstep(12.,110.,abs(p.y-665.));
+          p.x+=side*water*(15.*sin(.019*p.y)+4.*sin(.043*p.y));
+        }
+        vec3 c=sampleAt(p);
+        if(rightWing>0. && p.y<253.){
+          float b=rightWing*(1.-smoothstep(191.,253.,p.y));
+          c=mix(c,sampleAt(vec2(681.+24.*sin(edge*.018),p.y)),b);
+        }
+        if(edge>0.)c=mix(c,vec3(.28,.77,.93),.075*side);
+        gl_FragColor=vec4(c,1.);
+      }`;
+    const prog=gl.createProgram();
+    function attach(kind,code){
+      const sh=gl.createShader(kind);gl.shaderSource(sh,code);gl.compileShader(sh);
+      if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(sh));
+      gl.attachShader(prog,sh);gl.deleteShader(sh);
+    }
+    attach(gl.VERTEX_SHADER,vertex);attach(gl.FRAGMENT_SHADER,fragment);
+    gl.linkProgram(prog);
+    if(!gl.getProgramParameter(prog,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(prog));
+    gl.useProgram(prog);
+    const tex=gl.createTexture(),buf=gl.createBuffer();
+    gl.bindTexture(gl.TEXTURE_2D,tex);
+    for(const v of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,v,gl.CLAMP_TO_EDGE);
+    for(const v of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,v,gl.LINEAR);
+    gl.uniform1i(gl.getUniformLocation(prog,'sea'),0);
+    gl.bindBuffer(gl.ARRAY_BUFFER,buf);
+    const loc=gl.getAttribLocation(prog,'point');
+    gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,4,gl.FLOAT,false,0,0);
+    let count=0,previous=null;
+    return {
+      draw(view,sample,upload){
+        if(view!==previous){
+          const grid=buildSeaMesh(view,16);
+          gl.bufferData(gl.ARRAY_BUFFER,grid,gl.DYNAMIC_DRAW);
+          count=grid.length/4;previous=view;
+        }
+        if(upload)gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,sample);
+        gl.drawArrays(gl.TRIANGLES,0,count);
+      },
+      dispose(){gl.deleteBuffer(buf);gl.deleteTexture(tex);gl.deleteProgram(prog)}
+    };
+  }
+  // In Canvas-only browsers, draw the same depth profile in narrow strips.
+  function simpleOcean(panel){
+    const c=panel.getContext('2d');
+    c.setTransform(panel.width/900,0,0,panel.height/1260,0,0);
+    return {draw(view,image){
+      const w=image.videoWidth||image.naturalWidth,h=image.videoHeight||image.naturalHeight;
+      const L=tideColumn(view,0),R=tideColumn(view,900);
+      for(let j=1;j<rows.length;j++){
+        const slices=j===4||j===5?20:1;
+        const orig=rows[j-1],range=rows[j]-orig;
+        for(let s=0;s<slices;s++){
+          const u=s/slices,v=(s+1)/slices;
+          const x=L[j-1][1]*(1-u)+L[j][1]*u;
+          const k=900/((R[j-1][1]-L[j-1][1])*(1-u)+(R[j][1]-L[j][1])*u);
+          const y=L[j-1][0]*(1-u)+L[j][0]*u;
+          // Overlap both ends of each strip, including the wider end of
+          // the trapezoid when the camera tilts along both axes.
+          const dy=Math.max(L[j][0]-L[j-1][0],R[j][0]-R[j-1][0])/slices;
+          const slope=((R[j-1][0]-L[j-1][0])*(1-u)+(R[j][0]-L[j][0])*u)/900;
+          const sy=orig+u*range,ey=orig+v*range;
+          const band=(z)=>z<0?-z:z>1260?2520-z:z;
+          c.save();c.transform(k,slope*k,0,1,-x*k,y-x*k*slope);
+          if(j===1||j===rows.length-1){c.translate(0,dy);c.scale(1,-1)}
+          const strip=()=>c.drawImage(image,0,Math.min(band(sy),band(ey))*h/1260,w,
+            (ey-sy)*h/1260,0,-.55,900,dy+1.1);
+          strip();
+          if(x<0){c.save();c.scale(-1,1);strip();c.restore()}
+          if(x+900/k>900){c.translate(1800,0);c.scale(-1,1);strip()}
+          c.restore();
+        }
+      }
+    },dispose(){}};
+  }
+  let waterPanel=null,waterEngine=null,waterView=null,waterFrame=-2,waterSample=null;
+  function startOcean(software=false){
+    const panel=document.createElement('canvas');
+    panel.width=1260;panel.height=1764;panel.className='tide-depth';
+    panel.setAttribute('aria-hidden','true');
+    panel.style.cssText='opacity:1;z-index:0;pointer-events:none';
+    if(!software){
+      const gl=panel.getContext('webgl',{alpha:false,depth:false,antialias:false});
+      if(gl){
+        try{
+          waterEngine=oceanProgram(panel,gl);
+          panel.addEventListener('webglcontextlost',()=>{
+            if(panel!==waterPanel)return;
+            startOcean(true);dirty=true;
+          },{once:true});
+        }catch(e){console.warn('Using canvas sea projection',e);return startOcean(true)}
+      }else software=true;
+    }
+    if(software)waterEngine=simpleOcean(panel);
+    waterPanel?.remove();waterPanel=panel;waterSample=null;
+    canvas.before(panel);
+  }
+  function renderOcean(reproject=false){
+    if(!waterView)return;
+    const movie=film.ready&&film.sample.readyState>=2;
+    const sample=movie?film.sample:trails,tick=movie?film.revision:-1;
+    const upload=waterSample!==sample||waterFrame!==tick;
+    if(!upload&&!reproject)return;
+    if(!waterEngine)startOcean();
+    waterPanel.hidden=false;
+    try{waterEngine.draw(waterView,sample,upload||!waterSample)}
+    catch(e){startOcean(true);waterEngine.draw(waterView,sample,true)}
+    waterFrame=tick;waterSample=sample;
+  }
+  function skyScene(cx,cyEye,cz,recess,tilt,pose,sy,cy,sp,cp){
+    if(recess<.001||tilt<.001){
+      waterView=null;
+      if(waterPanel)waterPanel.hidden=true;
+      if(film.ready)film.project(450,630,1);
+      else ctx.drawImage(trails,0,0,900,1260);
+      return;
+    }
+    waterView=tideView(cx,cyEye,cz,recess,pose,sy,cy,sp,cp);
+    if(film.ready)film.project(...waterView.far);
+    renderOcean(true);
   }
   // Sun points sit on the moving ripples, with lower energy on the sand.
   const facets=[
@@ -1470,7 +1693,8 @@ async function createCardRenderer(canvas, assets) {
       const f=falloff*falloff*(3-2*falloff);
       const radius=r*(.4+.60*f),alpha=strength*(.05+.95*f)*Math.min(1,falloff*6);
       ctx.save();
-      ctx.translate(px-sy*39,py+sp*18);
+      const [gx,gy,gs]=waterView?waterView.near:[450,630,1];
+      ctx.translate(gx+(px-450)*gs,gy+(py-630)*gs);
       ctx.rotate(-.41+sy*.32);
       ctx.globalAlpha=alpha;
       const g=ctx.createRadialGradient(0,0,.5,0,0,radius);
@@ -1500,7 +1724,7 @@ async function createCardRenderer(canvas, assets) {
     ctx.restore();
   }
 
-  function drawSurface(sy,cy,sp,cp,distance,tilt,glow,fit,active) {
+  function drawSurface(sy,cy,sp,cp,distance,tilt,glow,fit,active,pose) {
     // Ray-plane intersection in the coordinate system of the bezel.
     // C is the actual camera transformed by inverse RY, RX and scale.
     // For any point P on a plane at z, its projection on z=0 is
@@ -1510,7 +1734,7 @@ async function createCardRenderer(canvas, assets) {
     ctx.clearRect(0,0,900,1260);
     ctx.save();
     ctx.clip(whole);
-    skyScene(cx,cyEye,Math.max(.001,cz),recess,tilt);
+    skyScene(cx,cyEye,Math.max(.001,cz),recess,tilt,pose,sy,cy,sp,cp);
     if(!active){
       ctx.drawImage(character,0,0,900,1260);
       ctx.drawImage(wish,0,0);
@@ -1572,6 +1796,7 @@ async function createCardRenderer(canvas, assets) {
   // Keep independent pause controls, including a paused backdrop on slower phones.
 
   function refresh(){
+    renderOcean();
     if(!redraw||!figure.ready||lastFrame===figure.revision)return;
     try{redraw();lastFrame=figure.revision}
     catch{figure.stop();redraw=null;dirty=true}
@@ -1622,7 +1847,7 @@ async function createCardRenderer(canvas, assets) {
       figure.front(!showingBack);
       film.front(!showingBack);
       if (showingBack) return;
-      drawSurface(sy,cy,sp,cp,distance,tilt,glow,fit,active);
+      drawSurface(sy,cy,sp,cp,distance,tilt,glow,fit,active,pose);
       if(coverVisible){canvas.parentElement.style.backgroundImage='none';coverVisible=false;}
       if (!active) return;
       // Project the full ink bounds onto the bezel. Preserve one raised
@@ -1664,6 +1889,7 @@ async function createCardRenderer(canvas, assets) {
     },
     dispose() {
       resize.disconnect();
+      waterView=null;waterEngine?.dispose();waterPanel?.remove();waterPanel=null;
       film.dispose();
       figure.dispose();
       if (relief) relief.dispose();
