@@ -1193,14 +1193,14 @@ function makeFilm(canvas,kind){
       };
       const embedded=document.getElementById('embedded-'+sceneKey+'-'+kind);
       const chunks=embedded?[decode(embedded.textContent)]:await Promise.all(
-        Array.from({length:subject?4:6},(_,j)=>j+1).map(async n=>{
-          const response=await fetch('./'+(subject?'splash':'tide')+'-'+n+'.txt',opts);
+        Array.from({length:subject?2:6},(_,j)=>j+1).map(async n=>{
+          const response=await fetch('./'+(subject?'k45':'tide')+'-'+n+'.txt',opts);
           if(!response.ok)throw Error('Video unavailable');
           return decode(await response.text());
         }));
       if(dead)return;
       const blob=new Blob(chunks,{type:'video/mp4'});
-      if(blob.size!==(subject?2672962:4213252))throw Error('Incomplete video');
+      if(blob.size!==(subject?1017921:4213252))throw Error('Incomplete video');
       url=URL.createObjectURL(blob);
       film.src=url;
       toggle.disabled=false;
@@ -1392,7 +1392,7 @@ async function createCardRenderer(canvas, assets) {
   let paintFallback=null;
   function initFallback(){
     const buffer=document.createElement('canvas'),plane=document.createElement('canvas');
-    const width=540, height=605;
+    const width=600, height=672;
     buffer.width=width;buffer.height=height*2;
     plane.width=width;plane.height=height;
     const read=buffer.getContext('2d',{willReadFrequently:true});
