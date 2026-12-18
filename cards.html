@@ -149,6 +149,13 @@ body{background:var(--paper);color:#222428;-webkit-font-smoothing:antialiased}
 }
 @media(max-width:360px){.pick{width:105px}}
 @media(prefers-reduced-motion:reduce){.switcher::before,.pick,.portrait{transition:none}}
+/* Focus on an edge button should never pan the enlarged parallax surface. */
+.room,.immersive .room{overflow:clip;overflow-anchor:none}
+html,body{overscroll-behavior:none}
+@media(orientation:portrait){.immersive .room{--reserve:max(calc(var(--navH) + var(--gap) + var(--ledge)),calc(env(safe-area-inset-top) + 60px))}}
+@media (max-height:480px) and (orientation:portrait){
+  :root{--gap:10px;--ledge:8px}
+}
 
 </style></head>
 <body class="immersive">
