@@ -977,9 +977,9 @@ function createRelief(stage, images) {
       vec2 px = uv * vec2(900., 1260.);
       vec4 texel;
       if(animated && layer==0){
-        // The video covers y=.25 to .85. The first half contains premultiplied ink.
-        if(uv.y<.25 || uv.y>.85)discard;
-        vec2 st=vec2(uv.x,(uv.y-.25)/1.2);
+        // The video covers y=.075 to .875. The first half contains premultiplied ink.
+        if(uv.y<.075 || uv.y>.875)discard;
+        vec2 st=vec2(uv.x,(uv.y-.075)/1.6);
         vec2 m=st+vec2(0.,.5);
         float a=coverage(m);
         if(a<.012)discard;
@@ -1039,7 +1039,7 @@ function createRelief(stage, images) {
 
   const points=[];
   function quad(x,y,r,b){points.push(x,y,x,b,r,y,r,b);}
-  quad(0,209,900,1260);
+  quad(0,0,900,1260);
   quad(0,0,900,1260);
   quad(0,0,450,360);
   quad(0,0,900,209);
@@ -1193,14 +1193,14 @@ function makeFilm(canvas,kind){
       };
       const embedded=document.getElementById('embedded-'+sceneKey+'-'+kind);
       const chunks=embedded?[decode(embedded.textContent)]:await Promise.all(
-        Array.from({length:subject?2:6},(_,j)=>j+1).map(async n=>{
-          const response=await fetch('./'+(subject?'dive':'tide')+'-'+n+'.txt',opts);
+        Array.from({length:subject?4:6},(_,j)=>j+1).map(async n=>{
+          const response=await fetch('./'+(subject?'splash':'tide')+'-'+n+'.txt',opts);
           if(!response.ok)throw Error('Video unavailable');
           return decode(await response.text());
         }));
       if(dead)return;
       const blob=new Blob(chunks,{type:'video/mp4'});
-      if(blob.size!==(subject?953039:4213252))throw Error('Incomplete video');
+      if(blob.size!==(subject?2672962:4213252))throw Error('Incomplete video');
       url=URL.createObjectURL(blob);
       film.src=url;
       toggle.disabled=false;
@@ -1392,7 +1392,7 @@ async function createCardRenderer(canvas, assets) {
   let paintFallback=null;
   function initFallback(){
     const buffer=document.createElement('canvas'),plane=document.createElement('canvas');
-    const width=540, height=480;
+    const width=540, height=605;
     buffer.width=width;buffer.height=height*2;
     plane.width=width;plane.height=height;
     const read=buffer.getContext('2d',{willReadFrequently:true});
@@ -1604,7 +1604,7 @@ async function createCardRenderer(canvas, assets) {
           const ahead=z/camera;
           fit=Math.min(fit,1/Math.max(1,2*Math.abs(x)/safeWidth+ahead,2*Math.abs(y)/safeHeight+ahead));
         };
-        for (const [x,y] of [[280,385],[303,888],[788,376],[858,505],[858,729],[724,951],[406,958]]){
+        for (const [x,y] of [[154,140],[760,126],[842,385],[95,646],[740,1048],[215,1010],[280,385],[303,888],[788,376],[858,505],[858,729],[724,951],[406,958]]){
           contain(pose.place(x,y));
         }
         for(const [x,y] of [[30,40],[844,45],[48,1203],[851,1204]]){
@@ -1650,10 +1650,10 @@ async function createCardRenderer(canvas, assets) {
           const light=plane.classList.contains('wish');
           const k=1-(light?244:196)*bodyDepth/camera;
           const a=local(pose.u).map(q=>q*k), b=local(pose.v).map(q=>q*k);
-          const t=local(pose.place(450,isFigure?693:630,light)).map(v=>v*scale);
+          const t=local(pose.place(450,isFigure?598.5:630,light)).map(v=>v*scale);
           if(isFigure){
-            plane.style.height='60%';
-            plane.style.top='20%';
+            plane.style.height='80%';
+            plane.style.top='10%';
             plane.style.clipPath='none';
           }
           plane.style.transform='matrix3d('+[...a,0,...b,0,0,0,1,0,...t,1].join(',')+')';
