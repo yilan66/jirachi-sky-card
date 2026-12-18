@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src blob:; img-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>潮汐 · 梦幻前景制作</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f8;color:#193747;font:16px/1.65 system-ui,"PingFang SC",sans-serif}main{margin:auto;width:min(1240px,93vw);padding:5vh 0}
+header{display:flex;gap:1.5rem;justify-content:space-between;flex-wrap:wrap;align-items:end}h1{font-size:clamp(1.75rem,3vw,2.7rem);margin:0;letter-spacing:.04em;font-weight:600}p{margin:.45rem 0;color:#546c79}small{font:600 13px monospace;letter-spacing:.11em;color:#067689}button,a{cursor:pointer;display:inline-block;padding:.8rem 1.4rem;border-radius:100px;color:white;background:#066c7f;border:none;font:600 16px/1.5 system-ui;text-decoration:none}a{background:#192f46}button:disabled{opacity:.55;cursor:wait}button:hover,a:hover{filter:brightness(1.12)}[hidden]{display:none!important}
+section{margin-top:1.6rem;padding-top:1rem;border-top:1px solid #ccd9df}canvas{display:block;width:100%;margin-top:1rem;max-width:1200px}output{font-size:16px;font-variant-numeric:tabular-nums}progress{height:6px;display:block;width:100%;accent-color:#067689;margin-top:10px}#summary{font:14px/1.6 monospace;white-space:pre-wrap}nav{display:flex;gap:.65rem;flex-wrap:wrap}input{max-width:240px}video{display:none}
+</style>
+</head>
+<body><main>
+<header><div><small>MEW / TIDE &nbsp; &nbsp; 01</small>
+<h1>梦幻前景制作</h1>
+<p>选择 640 × 640 的 5 秒绿幕原片。视频仅在本机处理。</p></div>
+<nav><input type="file" id="source" accept="video/mp4" hidden><button id="choose">选择原片</button><a id="save" hidden>保存透明合成素材</a></nav>
+</header>
+<section><output id="statusText">按原始比例抠绿，输出卡面专用的颜色和透明度双层视频。</output>
+<progress value="0" max="121" id="progress" hidden></progress>
+<canvas id="proof" width="1200" height="670" hidden></canvas>
+<p id="summary"></p>
+</section></main>
+<video id="src" playsinline muted preload="auto"></video><video id="check" playsinline muted preload="auto"></video>
+<script>
+"use strict";
+// Baseline AVC, one sample per frame, one chunk. No audio or source metadata.
+function mux(samples,avc,w,h,fps){
+ const u32=n=>Uint8Array.of(n>>>24,n>>>16,n>>>8,n), u16=n=>Uint8Array.of(n>>>8,n);
+ const pad=n=>new Uint8Array(n), str=s=>new TextEncoder().encode(s);
+ const join=(...a)=>{const r=pad(a.reduce((n,u)=>n+u.length,0));let off=0;for(const b of a){r.set(b,off);off+=b.length}return r};
+ const ints=(...a)=>join(...a.map(u32));
+ const box=(name,...a)=>join(u32(8+a.reduce((n,u)=>n+u.length,0)),str(name),...a);
+ const full=(name,...a)=>box(name,u32(0),...a);
+ const count=samples.length,matrix=ints(65536,0,0,0,65536,0,0,0,1073741824);
+ const file=box("ftyp",str('isom'),u32(512),str("isomiso2avc1mp41"));
+ const movie=full("mvhd",ints(0,0,fps,count,65536),u16(256),pad(10),matrix,pad(24),u32(2));
+ const track=box('tkhd',ints(7,0,0,1,0,count),pad(16),matrix,ints(w*65536,h*65536));
+ const mdhd=full("mdhd",ints(0,0,fps,count),u16(0x55c4),u16(0));
+ const hdlr=full('hdlr',u32(0),str('vide'),pad(12),str('Foreground\0'));
+ const url=box('url ',u32(1));
+ const dinf=box('dinf',full('dref',u32(1),url));
+ const desc=box('avc1',pad(6),u16(1),pad(16),u16(w),u16(h),ints(4718592,4718592,0),u16(1),pad(32),u16(24),u16(65535),box('avcC',avc));
+ const keys=samples.map((s,i)=>s.key?i+1:0).filter(Boolean);
+ const moov=offset=>{
+   const stbl=box('stbl',full('stsd',u32(1),desc),full('stts',ints(1,count,1)),
+     full('stss',ints(keys.length,...keys)),full('stsc',ints(1,1,count,1)),
+     full('stsz',ints(0,count,...samples.map(s=>s.b.length))),full('stco',ints(1,offset)));
+   const minf=box('minf',box('vmhd',u32(1),pad(8)),dinf,stbl);
+   return box('moov',movie,box('trak',track,box('mdia',mdhd,hdlr,minf)));
+ };
+ return new Blob([file,moov(file.length+moov(0).length+8),box('mdat',...samples.map(s=>s.b))],{type:'video/mp4'});
+}
+const $=id=>document.getElementById(id);
+const W=900,H=1008,S=640,side=662,y0=94.5,FPS=24;
+const src=$('src'),check=$('check'),save=$('save'),choose=$('choose'),statusText=$('statusText'),progress=$('progress');
+function canvas(w,h){
+ const c=document.createElement('canvas');c.width=w;c.height=h;
+ return c.getContext('2d',{willReadFrequently:true});
+}
+const fg=canvas(S,S), frame=canvas(W,H), packed=canvas(W,2*H), proof=$('proof').getContext('2d');
+const sat=n=>Math.min(1,Math.max(0,n)), smooth=(a,b,x)=>{const k=sat((x-a)/(b-a));return k*k*(3-2*k)};
+const mix=(x,y,k)=>x+(y-x)*k;
+const marks=[0,27,40,47,54,61,68,73,76,80,92,99,104,111,120];
+function place(t){
+ // Translate the entire square. Independent x/y scaling and joint warps are deliberately avoided.
+ const anchors=[[0,231,346.5],[.6,231,346.5],[1.26,231,318],[1.50,214,290],[1.6667,184,277],[1.79,152,239],[1.95,123,134],[2.17,120,112],[2.6,114,112],[2.9,121,113],[3.12,130,120],[3.37,138,291],[4.1,139,291],[4.35,146,291],[4.74,220,337],[5,231,346.5],[5.1,231,346.5]];
+ let i=1;while(anchors[i][0]<t)i++;
+ const a=anchors[i-1],b=anchors[i],z=anchors[Math.max(0,i-2)],c=anchors[Math.min(i+1,anchors.length-1)];
+ const d=b[0]-a[0],u=(t-a[0])/d;
+ return [1,2].map(j=>{
+   const slope=(l,m,r)=>(m[j]-l[j])*(r[j]-m[j])<=0?0:(r[j]-l[j])/(r[0]-l[0]);
+   return mix(a[j],b[j],u*u*(3-2*u))+d*u*(1-u)*((1-u)*slope(z,a,b)-u*slope(a,b,c));
+ });
+}
+function cut(t){
+ fg.drawImage(src,0,0,S,S);
+ const pic=fg.getImageData(0,0,S,S),d=pic.data;
+ // Estimate the key color from both sides, accounting for the slightly brighter first frame.
+ let red=0,green=0,blue=0,N=0;
+ for(let row=0;row<S;row+=4)for(let x of [3,7,632,636]){
+   let i=4*(row*S+x);if(d[i+1]-d[i]>64){red+=d[i];green+=d[i+1];blue+=d[i+2];N++}
+ }
+ if(N<200)throw Error('当前文件的绿幕与原片不符');
+ red/=N;green/=N;blue/=N;
+ const key=green-(red+blue)*.5;
+ let bottom=0;
+ for(let row=0;row<S;row++){
+   let span=0;
+   for(let x=0;x<S;x++){
+    const i=(row*S+x)*4,r=d[i],g=d[i+1],b=d[i+2];
+    const diff=g-(r+b)*.5, excess=g-Math.max(r,b);
+    const a=sat((key-diff-10)/(key+1));
+    if(a<.013&&excess>18){d[i+3]=0;continue}
+    const eye=b>g+8&&g>r+5;
+    let alpha=eye?1:sat(a*1.035);
+    if(excess<0&&diff<4)alpha=1;
+    if(!eye&&alpha<1){
+     const w=1-alpha;
+     const rr=(r-w*red)/alpha,gg=(g-w*green)/alpha,bb=(b-w*blue)/alpha;
+     const neutral=Math.max(0,(rr+bb)*.5);
+     const light=alpha<.40&&neutral>170;
+     d[i]=light?mix(rr,215,.48):rr;
+     d[i+1]=Math.min(gg,neutral+(light?9:0));
+     d[i+2]=light?mix(bb,249,.52):bb;
+    }
+    if(alpha>.19&&x>60&&x<577)span++;
+    d[i+3]=Math.round(alpha*255);
+   }
+   if(span>21)bottom=row;
+ }
+ fg.putImageData(pic,0,0);
+ let [left,top]=place(t);
+ if(t>=3.075&&t<3.34)top=Math.max(114,Math.min(294,667-bottom*side/S));
+ frame.clearRect(0,0,W,H);
+ frame.drawImage(fg.canvas,left,top-y0,side,side);
+ const data=frame.getImageData(0,0,W,H),q=data.data;
+ const phase=t*Math.PI*.4;
+ // Carry the original droplets through the key. Only grade submerged pixels.
+ for(let x=Math.floor(left);x<=Math.ceil(left+side);x++){
+   const level=665+2.2*Math.sin(28*x/900+phase)+1.4*Math.sin(53*x/900-phase*2);
+   for(let y=562;y<Math.min(H,Math.ceil(top+side-y0));y++){
+    const i=(y*W+x)*4;if(!q[i+3])continue;
+    const yy=y+y0,d=yy-level;
+    const wet=smooth(-2,4,d), spec=Math.exp(-(d*d)/3)*.8;
+    const w=Math.sin(.073*yy+.023*x+phase*2)+.55*Math.sin(.163*yy-.035*x+phase*3)-.32;
+    const caustic=Math.exp(-10*w*w)*26;
+    q[i]=mix(mix(q[i],q[i]*.80+6+caustic,wet),241,spec);
+    q[i+1]=mix(mix(q[i+1],q[i+1]*.965+10+caustic,wet),255,spec);
+    q[i+2]=mix(mix(q[i+2],q[i+2]*1.07+11+caustic,wet),255,spec);
+    let opacity=1-.18*wet;
+    if(t>1.8&&t<2.32)opacity*=smooth(0,54,top+side-yy);
+    if(t>=3.08&&t<4.34)opacity*=1-smooth(2,20,d)*(1-smooth(4.083,4.34,t));
+    q[i+3]*=opacity;
+   }
+ }
+ frame.putImageData(data,0,0);
+ // Fine surface ripples follow the two splashes.
+ for(const [when,center,power] of [[1.56,365,.84],[1.87,354,.68],[3.071,404,1],[3.61,474,.7],[4.08,430,.62]]){
+   const u=(t-when)/.75;if(u<=0||u>=1)continue;
+   const strength=smooth(0,.14,u)*(1-smooth(.23,1,u))*power;
+   frame.save();frame.translate(center,665-y0);
+   for(let s=0;s<3;s++){
+    let rad=74+166*(1-(1-u)**2)+s*16;frame.beginPath();
+    for(let j=0;j<145;j++){
+     const a=j*Math.PI/72;
+     frame.lineTo(Math.cos(a)*rad,Math.sin(a)*(4+12*u+s*2)+Math.sin(9*a+15*u+s)*1.65);
+    }
+    frame.strokeStyle=s==1?'#67dbff':'#eeffff';frame.lineWidth=s===0?2.6:1.6;
+    frame.globalAlpha=(.91-.18*s)*strength;frame.stroke();
+   }
+   frame.restore();
+ }
+ return [left,top];
+}
+function showProof(n){
+ let j=marks.indexOf(n);if(j<0)return;
+ const x=j%5*240,y=Math.floor(j/5)*222;
+ const grd=proof.createLinearGradient(0,y,0,y+198);
+ grd.addColorStop(0,'#185494');grd.addColorStop(.562,'#67d7f3');grd.addColorStop(.567,'white');
+ grd.addColorStop(.57,'#139dbf');grd.addColorStop(1,'#155479');
+ proof.fillStyle=grd;proof.fillRect(x,y,235,198);proof.drawImage(frame.canvas,x+29,y,177,198);
+ proof.fillStyle='#2c5868';proof.font='14px monospace';proof.fillText((n/24).toFixed(2)+' s',x+94,y+214);
+}
+const mask=packed.createImageData(W,H);
+const region=[W,H,0,0];
+function pack(){
+ const p=frame.getImageData(0,0,W,H).data, a=mask.data;
+ for(let j=0;j<a.length;j+=4){
+  let v=p[j+3];a[j]=a[j+1]=a[j+2]=v;a[j+3]=255;
+  if(v>48){
+   const x=j/4%W,y=Math.floor(j/(4*W));
+   region[0]=Math.min(x,region[0]);region[1]=Math.min(y,region[1]);
+   region[2]=Math.max(x,region[2]);region[3]=Math.max(y,region[3]);
+  }
+ }
+ packed.fillStyle='#000';packed.fillRect(0,0,W,H);packed.drawImage(frame.canvas,0,0);
+ packed.putImageData(mask,0,H);
+}
+function eventOf(video,event){
+ return new Promise((accept,reject)=>{
+  const done=err=>{clearTimeout(timer);video.removeEventListener(event,ok);video.removeEventListener("error",fail);err?reject(err):accept()};
+  const ok=()=>done(),fail=()=>done(Error("视频解码失败，请检查原片或换用新版 Chrome。"));
+  const timer=setTimeout(fail,15000);
+  video.addEventListener(event,ok);video.addEventListener('error',fail);
+ });
+}
+async function seek(video,t){
+ const ready=eventOf(video,'seeked');
+ video.currentTime=t;await ready;
+}
+async function processFilm(file){
+ const loaded=eventOf(src,'loadeddata');src.src=URL.createObjectURL(file);await loaded;
+ if(src.videoWidth!==S||src.videoHeight!==S||Math.abs(src.duration-5.042)>.09)throw Error('请使用 640 × 640 的 5 秒原片。');
+ const n=Math.round(src.duration*FPS);
+ if(!window.VideoEncoder)throw Error('请使用支持 WebCodecs 的浏览器。');
+ const cfg={codec:'avc1.42002a',width:W,height:2*H,bitrate:6700000,framerate:FPS,latencyMode:'realtime',avc:{format:'avc'},hardwareAcceleration:'prefer-software'};
+ if(!(await VideoEncoder.isConfigSupported(cfg)).supported)cfg.hardwareAcceleration='no-preference';
+ let avc,error;const samples=[];
+ const enc=new VideoEncoder({
+  error:e=>{error=e},
+  output(chunk,meta){
+   const b=new Uint8Array(chunk.byteLength);chunk.copyTo(b);
+   if(meta?.decoderConfig?.description)avc=new Uint8Array(meta.decoderConfig.description);
+   samples.push({b,key:chunk.type==='key',stamp:chunk.timestamp});
+  }
+ });
+ enc.configure(cfg);
+ region.splice(0,4,W,H,0,0);
+ progress.hidden=false;progress.max=n;
+ $('proof').hidden=false;proof.clearRect(0,0,1200,670);
+ try{
+  for(let i=0;i<n;i++){
+    statusText.textContent='正在抠绿并合成水面  '+(i+1)+' / '+n;progress.value=i;
+    await seek(src,(i+.4)/FPS);cut(i/FPS);showProof(i);pack();
+    const img=new VideoFrame(packed.canvas,{timestamp:Math.round(i*1e6/FPS),duration:Math.round(1e6/FPS)});
+    enc.encode(img,{keyFrame:i%24===0});img.close();
+    if(enc.encodeQueueSize>6)await enc.flush();
+    if(error)throw error;
+  }
+  await enc.flush();
+ }finally{if(enc.state!=='closed')enc.close()}
+ if(error)throw error;
+ if(!avc||samples.length!==n||samples.some((s,i)=>i&&s.stamp<=samples[i-1].stamp))throw Error('视频帧校验未通过。');
+ const mp4=mux(samples,avc,W,H*2,FPS);
+ const url=URL.createObjectURL(mp4);
+ const valid=eventOf(check,'loadeddata');
+ check.src=url;await valid;
+ if(check.videoWidth!==W||check.videoHeight!==2*H||Math.abs(check.duration-src.duration)>.01)throw Error('输出尺寸或片长异常。');
+ let dist=0;
+ for(let i of [0,61,76,104,n-1]){
+   await seek(check,(i+.4)/FPS);
+   packed.drawImage(check,0,0);
+   const p=packed.getImageData(0,H,W,H).data;
+   let count=0,sum=0;for(let j=1;j<p.length;j+=16){if(p[j]>150)count++;sum+=p[j]}
+   if(count<200||count>90000)throw Error('第 '+(i+1)+' 帧透明度异常。');
+   if(i===0)dist=sum;else if(i===n-1)dist=Math.abs(dist-sum)/dist;
+ }
+ statusText.textContent='处理完成   ·   '+n+' 帧   ·   '+src.duration.toFixed(3)+' 秒   ·   H.264';
+ $('summary').textContent='等比缩放   '+(side/S).toFixed(5)+' ×   /   '+(side/S).toFixed(5)+' ×     可见范围   '+region.join('  ')+'     首尾覆盖面积差   '+(100*dist).toFixed(2)+'%     文件大小   '+mp4.size+' B';
+ save.download='mew-tide-k45.mp4';save.href=url;save.hidden=false;progress.value=n;
+}
+choose.onclick=()=>$('source').click();
+$('source').onchange=async e=>{
+ const file=e.target.files[0];if(!file)return;
+ choose.disabled=true;save.hidden=true;$('summary').textContent='';statusText.textContent='正在打开本地原片…';
+ try{await processFilm(file)}catch(err){statusText.textContent='处理停止 · '+err.message;progress.hidden=true}
+ finally{choose.disabled=false;e.target.value='';if(src.src)URL.revokeObjectURL(src.src)}
+};
+</script></body></html>
